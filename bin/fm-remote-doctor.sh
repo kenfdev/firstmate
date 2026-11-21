@@ -1068,28 +1068,31 @@ check_entrypoint_link() {
 # Probe in the long-lived job worker's environment, where the actual launch
 # runs, so the core is never born under the short-lived SSH bootstrap.
 check_hc_core() {
-  local job_id rc=1
+  local job_id detail='' rc=1
   if [ "${FM_REMOTE_JOB_ACTIVE:-}" = 1 ]; then
-    hc_worker_probe && rc=0
+    detail=$(hc_worker_probe 2>&1) && rc=0
   elif remote_job_identity_ok && job_id=$(fm_remote_job_stage "${HOME:-}" "$FM_ROOT" "${FM_HOME:-}" fm-remote-doctor.sh --backend hc --worker-hc-probe </dev/null); then
-    if fm_remote_job_wait "${HOME:-}" "$job_id" && [ "$FM_REMOTE_JOB_EXIT" -eq 0 ]; then rc=0; fi
+    if fm_remote_job_wait "${HOME:-}" "$job_id"; then
+      if [ "$FM_REMOTE_JOB_EXIT" -eq 0 ]; then rc=0; else detail=$(cat "$FM_REMOTE_JOB_STDERR"); fi
+    fi
     fm_remote_job_reap "${HOME:-}" "$job_id" 2>/dev/null || true
   fi
   if [ "$rc" -eq 0 ]; then
     record hc "ok: hc core starts and answers in the remote job worker"
   else
-    record hc "human: hc core could not start and answer in the remote job worker" \
+    record hc "human: hc core could not start and answer in the remote job worker${detail:+: $detail}" \
       "install Herdr Core on the remote account and ensure its core can start, then rerun the doctor"
   fi
 }
 
 hc_worker_probe() {
-  local hc_session
+  local hc_session hc_socket
   hc_session=$(fm_remote_hc_session "$FM_ROOT") || return 1
+  hc_socket=$(fm_remote_hc_socket "$hc_session") || return 1
   # shellcheck source=bin/fm-backend.sh
   . "$SCRIPT_DIR/fm-backend.sh" || return 1
   fm_backend_source hc || return 1
-  HC_SESSION="$hc_session" FM_HC_SOCKET='' fm_backend_hc_container_ensure >/dev/null 2>&1
+  HC_SESSION="$hc_session" FM_HC_SOCKET="$hc_socket" fm_backend_hc_container_ensure >/dev/null 2>&1
 }
 
 run_checks() { # <resolved-login-shell>

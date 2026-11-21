@@ -105,7 +105,9 @@ remote_herdr_session_resolve() {
 }
 
 remote_hc_session_resolve() {
-  [ -n "$REMOTE_HC_SESSION" ] || REMOTE_HC_SESSION=$(fm_remote_hc_session "$FM_ROOT")
+  [ -n "$REMOTE_HC_SESSION" ] || REMOTE_HC_SESSION=$(fm_remote_hc_session "$FM_ROOT") || return 1
+  FM_HC_SOCKET=$(fm_remote_hc_socket "$REMOTE_HC_SESSION") || return 1
+  export FM_HC_SOCKET
 }
 
 validate_home() { # <id>
@@ -138,7 +140,6 @@ remote_endpoint_load() {
         REMOTE_ENDPOINT_ERROR="remote secondmate $id hc endpoint is outside its code root session"
         return 1
       fi
-      FM_HC_SOCKET=
       REMOTE_BACKEND_HOME=$FM_ROOT
       ;;
     herdr)
@@ -357,7 +358,7 @@ cmd_launch() {
     FM_SKIP_SECONDMATE_SYNC=1)
   if [ "$selected_backend" = hc ]; then
     remote_hc_session_resolve || die "cannot resolve remote hc session"
-    launch_env=("HC_SESSION=$REMOTE_HC_SESSION" "FM_HC_SOCKET=" "${launch_env[@]}")
+    launch_env=("HC_SESSION=$REMOTE_HC_SESSION" "FM_HC_SOCKET=$FM_HC_SOCKET" "${launch_env[@]}")
   fi
   if [ "$selected_backend" = herdr ]; then
     remote_herdr_session_resolve || die "no SHA-256 tool resolves to name the Herdr session for code root $FM_ROOT"
@@ -417,7 +418,7 @@ cmd_relaunch() {
     FM_CONFIG_OVERRIDE="$TARGET_HOME/config" FM_SKIP_SECONDMATE_INHERIT=1
     FM_SKIP_SECONDMATE_SYNC=1)
   if [ "$REMOTE_ENDPOINT_BACKEND" = hc ]; then
-    relaunch_env=("HC_SESSION=$REMOTE_HC_SESSION" "FM_HC_SOCKET=" "${relaunch_env[@]}")
+    relaunch_env=("HC_SESSION=$REMOTE_HC_SESSION" "FM_HC_SOCKET=$FM_HC_SOCKET" "${relaunch_env[@]}")
   fi
   [ "$REMOTE_ENDPOINT_BACKEND" != herdr ] || relaunch_env=("HERDR_SESSION=$REMOTE_HERDR_SESSION" "${relaunch_env[@]}")
   env "${relaunch_env[@]}" "$SCRIPT_DIR/fm-control.sh" "${control_args[@]}"

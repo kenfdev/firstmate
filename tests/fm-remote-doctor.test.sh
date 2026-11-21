@@ -1244,6 +1244,8 @@ assert_not_contains "$DOCTOR_OUT" 'check hc=ok:' "failed hc core was reported he
 pass "hc readiness requires an installed binary and a startable core"
 
 new_case Linux without-herdr no-gui
+CASE_HOME="$CASE_DIR/abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz/home"
+mkdir -p "$CASE_HOME"
 CASE_REMOTE_JOB_ACTIVE=
 CASE_PLATFORM_OVERRIDE=Linux
 rm -f "$CASE_BIN/sleep" "$CASE_BIN/uname"
@@ -1253,7 +1255,7 @@ cat > "$CASE_HOME/.local/bin/herdr-core" <<EOF
 #!/usr/bin/env bash
 case "\${1:-}" in
   --version) printf 'hc 0.1.21\\n' ;;
-  server) [ ! -f '$CASE_STATE/hc-down' ] || exit 1; printf '{}\\n' ;;
+  server) [ -n "\${HC_SOCKET:-}" ] && [ "\${#HC_SOCKET}" -le 103 ] || exit 1; printf '%s\\n' "\$HC_SOCKET" > '$CASE_STATE/hc-socket'; [ ! -f '$CASE_STATE/hc-down' ] || exit 1; printf '{}\\n' ;;
   connect) read -r _ || true; printf '{"jsonrpc":"2.0","id":1,"result":{"generation":1}}\\n' ;;
   *) exit 1 ;;
 esac
@@ -1269,6 +1271,7 @@ done
 assert_present "$CASE_HOME/.firstmate/remote-job/worker.ready" "hc probe fixture worker did not start"
 doctor --backend hc
 assert_contains "$DOCTOR_OUT" 'check hc=ok:' "doctor did not probe hc through the worker"
+assert_present "$CASE_STATE/hc-socket" "worker did not receive a short hc socket"
 touch "$CASE_STATE/hc-down"
 doctor --backend hc
 assert_contains "$DOCTOR_OUT" 'check hc=human:' "doctor accepted a failing hc worker probe"

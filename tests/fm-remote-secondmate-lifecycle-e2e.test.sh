@@ -1685,6 +1685,10 @@ cat >> "$REMOTE_ROOT/bin/herdr-core" <<'SH'
 set -u
 printf '%s %s\n' "${HC_SESSION:-}" "$*" >> "$D/log"
 cmd=${1:-}; shift || true
+if [ "$cmd" != --version ]; then
+  [ -n "${HC_SOCKET:-}" ] && [ "${#HC_SOCKET}" -le 103 ] || exit 1
+  printf '%s\n' "$HC_SOCKET" >> "$D/sockets"
+fi
 case "$cmd" in
   --version) printf 'hc 0.1.21\n' ;;
   server) [ ! -f "$D/down" ] || exit 1; printf '{}\n' ;;
@@ -1719,6 +1723,7 @@ rm -f "$remote_route_meta" "$PARENT/state/ios.meta"
 remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate >/dev/null || fail "hc-primary remote launch failed"
 assert_grep 'remote_backend=hc' "$PARENT/state/ios.meta" "hc primary did not select remote hc"
 assert_grep 'backend=hc' "$remote_route_meta" "remote host did not record hc"
+[ "$(sort -u "$TMP_ROOT/hc-fake/sockets" | wc -l | tr -d ' ')" = 1 ] || fail "remote hc launch used inconsistent sockets"
 [ "$(remote_env "$ROOT/bin/fm-on.sh" ios fm-remote-secondmate-control.sh state ios)" = alive ] || fail "remote hc endpoint did not read alive"
 remote_env "$ROOT/bin/fm-send.sh" fm-ios --key Escape >/dev/null || fail "remote hc key delivery failed"
 assert_grep 'esc' "$TMP_ROOT/hc-fake/keys" "remote hc key did not reach the fixture"
