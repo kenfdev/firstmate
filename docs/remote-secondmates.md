@@ -33,6 +33,8 @@ Provisioning checks any available supported backend; launch checks the selected 
   An ephemeral `rex server run --exit-empty` server exits when its last session or control connection disappears, so it can never satisfy remote readiness.
 - The remote account must have Herdr Core installed for hc.
   Its core starts from the remote job worker in a code-root-specific session.
+  New cores use a short socket in a private per-user directory.
+  An existing default-path socket stays in use, and conflicting old and new sockets are refused.
 - [Rex's server-stop limits](rex-backend.md#active-limits) explain session restoration and agent recovery.
 - Local second mates are unaffected and keep their ordinary backend and session selection.
   So do the workers a remote second mate supervises inside its own home.
