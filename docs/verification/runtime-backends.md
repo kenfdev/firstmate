@@ -3704,91 +3704,14 @@ The default socket path under the scratchpad temp directory exceeded the 103-byt
 | `hc send <t> 'cd /usr'` | Pasted and submitted; `foreground.cwd` became `/usr`. |
 | `hc --version` (0.1.14, 2026-10-30) | Prints `hc 0.1.14`; the adapter's binary gate requires this `hc x.y.z` shape at or above 0.1.14. |
 | `hello` over `hc connect --session <s>` (0.1.14, 2026-10-30) | Answered `{"result":{"generation":1,...}}`; the adapter refuses any other generation. |
-| `hc send <t> --wait --timeout <n> -- <text>` (0.1.14, 2026-10-30) | Returns `{"started":<bool|null>,"wait":{"status",...}}`; a started turn does not prove which text reached the composer. Exit 9 is `blocked` (never forced), 3 `not_found`, 11 `finished`; text after `--` survives leading dashes. |
+| `hc send <t> --wait --timeout <n> -- <text>` (0.1.14, 2026-10-30) | Returns `{"started":<bool|null>,"wait":{"status",...}}`; `started:true` or `wait.status:working` natively confirms the submit. Exit 9 is `blocked` (never forced), 3 `not_found`, 11 `finished`; text after `--` survives leading dashes. |
 | `hc keys <t> -- <key>` (0.1.14, 2026-10-30) | Accepts the `--` delimiter before key names. |
 | `server stop` on a lab session (0.1.14, 2026-10-30) | Closes the API listener only; the session's `serve` and `hold` daemons stay by design and take ~30-60s to finish exiting after TERM/KILL. `bin/fm-hc-lab.sh` sweeps them by their exact `HC_SESSION=<name>` env token. |
 | `hc get` of a terminal running the user's `claude` wrapper | `foreground` was `{"name":"hats","argv":["/Users/fran/.cargo/bin/hats","run","--"]}`; the Claude process was another member of that process group. |
 
-On 2026-11-21, hc 0.1.21 on Linux ran `env PATH=/usr/bin:/bin SHELL=/bin/sh FM_HC_BIN=/home/kfukuyama/.local/bin/herdr-core bash tests/fm-backend-hc-smoke.test.sh` in a fresh guarded lab.
-The suite printed `ok - hc smoke: missing ship reclaims one terminal in the same worktree and refuses a different core` and `FM_TEST_COMPLETE`, then completed guarded teardown.
-The fixture also checked that its uncommitted file survived and that the replacement record carried the core and agent process identities.
-It used a token-free harness stand-in; it does not establish how every real harness presents its foreground process.
-
-On 2026-11-21, hc 0.1.21 in a private `fm-hc-lab.sh` session received `keys --json t2 -- d r a f t` followed by `send --json t2 -- INJECTED` into a Python line reader with no reported agent status.
-The screen showed `RECEIVED='draftINJECTED\n'`: the send submitted the existing draft together with the new text.
-With a second draft in the same lab terminal, `hc send --if idle` returned status mismatch without typing because that terminal reported no agent status.
-This does not establish how `--if idle` behaves for a vendor harness that reports idle.
-The same lab used `fm_afk_launch_create_hc` to start a 30-second placeholder in its own unlabeled-for-presentation terminal, recorded its exact address, and `fm_afk_launch_close_recorded` removed that terminal while leaving the supervisor terminal present.
-The portable lifecycle regression is `tests/fm-backend-hc.test.sh`.
-An OSC 7501 idle-reporting fixture in the same hc 0.1.21 lab received the U+2063 `away-supervisor` envelope and body through `inject_msg`; the call returned 0 with verdict `empty`, and hc reported turn 1.
-With a draft typed into the fixture, `inject_msg` deferred before attempting submission.
-This fixture verifies hc transport and the daemon function, not a vendor harness or a complete daemon session.
-The current live guard is `tests/fm-backend-hc-smoke.test.sh`.
-
-### Harness prompt status on hc 0.1.21
-
-On 2026-11-21, the following harnesses ran at their prompts in an isolated `fm-hc-lab.sh` session on Linux.
-Each result came from `fm-hc-lab.sh run <session> get --json <terminal>` and an `hc read` of the same terminal.
-The `--if idle` checks used local slash commands, except the omp check, which hc refused before typing.
-
-| Harness | Prompt status | `hc send --if idle` result |
-| --- | --- | --- |
-| Claude Code 2.1.330 | `idle`, app `claude-code` | `/help` opened the local help screen, `started:false`. |
-| Codex 0.169.0 | `idle`, app `codex` | `/status` opened the local status screen through Firstmate's submit path; its screen was then classified `unknown` (see the placeholder proof below). |
-| Pi 1.4.0 | `idle`, app `pi` | `/help` was accepted with `started:true`; the screen reported it unavailable. |
-| omp 17.3.4 | No reported status | Exit 10, `status_mismatch`; nothing was typed. |
-
-With a manually typed Codex draft, `hc send --if idle` appended and submitted the text despite the idle condition.
-An unrecognized or ambiguous screen cannot establish that a composer is empty.
-The portable regression is `tests/fm-backend-hc.test.sh`.
-
-### Composer placeholder proof on hc 0.1.21
-
-On 2026-11-21, hc 0.1.21 on Linux read the idle prompts of Codex 0.169.0, Claude Code 2.1.330, and Pi 1.4.0 with `fm-hc-lab.sh run <session> read --lines 0 <terminal>` in a fresh lab, each started with a throwaway cwd and no model call.
-Codex's idle composer row was `› Ask Codex to do anything`; after `keys -- d r a f t` it was `› draft`, and the two reads differed only in those characters, with no styling in either.
-Claude Code's idle row was `❯ ` between two rule lines and Pi's was blank between two rule lines.
-`hc get --json` reported `{"app":"codex","state":"idle"}`, `{"app":"claude-code","state":"idle"}`, and `{"app":"pi","state":"idle"}` at those prompts.
-A real Codex secondmate then ran in a second fresh lab through `bin/fm-spawn.sh mate <home> --harness codex --model gpt-6.1-terra --effort low --secondmate` with an isolated `CODEX_HOME` holding only `auth.json` and an empty `config.toml`.
-After its startup turn and one steer through `bin/fm-send.sh`, `hc get` reported `{"app":"codex","state":"done"}` at the prompt, and `fm_backend_hc_composer_state` read `empty`.
-
-```text
-composer with draft: unknown
-exit with draft rc=1: error: task mate's composer state is 'unknown', not proven empty; refusing to type the /quit exit command because it could concatenate onto existing text. Clear the composer, then retry 'exit'
-agent after refused exit: alive
-composer after clearing draft: empty
-interrupt-delivered mate harness=codex backend=hc verified=agent-alive cancel=unconfirmed
-stopped mate harness=codex backend=hc endpoint=fm-hclab-realmate-508035-23676:t1 worktree=/tmp/real-mate.WBw6GW/mate-home
-after exit: dead
-```
-
-A second run with `codex gpt-6.1-terra low` in the parent's `config/secondmate-harness` and no steer took the whole exit-and-relaunch path.
-
-```text
-exit rc=0: stopped mate harness=codex backend=hc endpoint=fm-hclab-realmate-2897728-20834:t1 worktree=/tmp/real-mate.3DQudg/mate-home
-after exit: dead
-relaunch rc=0: relaunched mate harness=codex from=codex model=gpt-6.1-terra effort=low backend=hc endpoint=fm-hclab-realmate-2897728-20834:t1 worktree=/tmp/real-mate.3DQudg/mate-home
-STEP relaunch alive: alive
-```
-
-The relaunched Codex still reported `working` on its startup turn 120 seconds later, so a further `exit` at that moment refused with the composer `unknown` and typed nothing; the proof requires `idle` or `done`.
-The portable regression is `tests/fm-backend-hc.test.sh`; the live check is this procedure, which spends one spawn turn per launch and one steer.
-
 ### Adapter lifecycle
 
-On 2026-11-21, hc 0.1.21 on Linux ran the secondmate lifecycle in a lab core with token-free harness stand-ins.
-The smoke fixture exercised the commands below with `env PATH=/usr/bin:/bin SHELL=/bin/sh FM_HC_BIN=/home/kfukuyama/.local/bin/herdr-core bash tests/fm-backend-hc-smoke.test.sh` and completed its guarded lab teardown.
-The Claude hook events were driven by the fixture, not by a real model turn.
-
-```text
-interrupt-delivered mate harness=codex backend=hc verified=agent-alive cancel=unconfirmed
-stopped mate harness=codex backend=hc endpoint=fm-hclab-smoke-440584-784:t7 worktree=/tmp/fm-backend-hc-smoke.aVHQTI/mate-home
-relaunched mate harness=codex from=codex model=default effort=default backend=hc endpoint=fm-hclab-smoke-440584-784:t7 worktree=/tmp/fm-backend-hc-smoke.aVHQTI/mate-home
-ok - hc smoke: secondmate spawn, control, relaunch and recovery
-ok - hc smoke: secondmate hooks update the parent busy state
-```
-
 `tests/fm-backend-hc-smoke.test.sh` passed inside a `bin/fm-hc-lab.sh` session (hc 0.1.14, 2026-10-30): an `fm-hclab-*` core with scratch XDG roots, a pinned `FM_HC_SOCKET`, and a fleet-state tripwire that verified the recorded real-core file metadata inventory unchanged afterward.
-The historical submit result below predates the current composer and idle guards.
 Teardown swept the session's `serve`/`hold` daemons by their `HC_SESSION` env token.
 
 ```text

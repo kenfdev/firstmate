@@ -53,9 +53,12 @@ An auto-detected hc prints a stderr notice naming the winning signal and how to 
 
 Auto-detected hc spawns carry the same `herdr.space`/`herdr.tab` labels an explicit hc spawn does, so workers appear in the captain's window without the app ever being started by Firstmate.
 The app is local GUI presentation only; detection reads the terminal's core-side label without requiring a live app window, so a surviving labeled terminal can still select hc after the GUI closes.
-An hc primary defaults new remote secondmates to hc and can select `herdr` or `rex` explicitly through the separate remote home described in [Remote second mates](remote-secondmates.md).
+Nothing here changes the remote `herdr` path.
 
-Away-mode supervisor discovery is owned by [Away-mode supervisor backend](configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target).
+Two limits apply to auto-detection specifically:
+
+- A `--secondmate` spawn under an auto-detected hc fails the existing refusal rather than silently choosing another backend; set `config/backend` explicitly for a home that spawns secondmates.
+- Away-mode supervisor discovery and hc refusal are owned by [Away-mode supervisor backend](configuration.md#away-mode-supervisor-backend-fm_supervisor_backend--fm_supervisor_target).
 
 ## Task shape and metadata
 
@@ -66,10 +69,8 @@ The terminal carries these labels:
 | --- | --- | --- |
 | `firstmate.task` | `fm-<id>` | Task identity checked before input or close. |
 | `firstmate.home` | `<hometag>` from `bin/fm-backend-hometag-lib.sh` | Keeps two homes with the same task id apart. |
-| `herdr.space` | `fm-<hometag>-fm-<id>` by default | Gives each ship or scout a Herdr.app space. |
+| `herdr.space` | `FM_HC_SPACE`, default `fm-<hometag>` | Groups a home's tasks in one Herdr.app space. |
 | `herdr.tab` | `<hometag>-fm-<id>` | One Herdr.app tab per task. |
-| `herdr.seen` | `0` at creation | Lets Herdr clients show later completed turns as unseen. |
-| `firstmate.group` and `firstmate.group-order` | Group and order from `config/herdr-project-groups`, when enabled | Records display metadata on the terminal. |
 
 ```text
 backend=hc
@@ -81,23 +82,9 @@ hc_terminal=<address>
 
 `backend_detect=` is `app-terminal` only when that signal automatically selected hc; an explicitly selected hc writes no `backend_detect=` line.
 
-The shared `config/herdr-presentation-spaces` setting selects per-task spaces for ship and scout tasks.
-Absent, empty, and `on` select a per-task space; `off` selects the shared `fm-<hometag>` home space.
-An invalid value warns and uses the default.
-A secondmate stays in the shared home space.
-An explicit `FM_HC_SPACE` selects that space instead.
-Changing a setting affects new terminals only.
-
-The shared `config/herdr-project-groups` setting uses the same project and task selector rules as [Herdr project groups](herdr-backend.md#project-groups).
-When enabled, Firstmate records the resolved group and order on each new ship or scout terminal.
-Herdr.app does not expose Herdr's project-group sidebar, sorted agents view, or workspace ordering through these labels.
-Group labels are metadata only, not a visual group or task ownership, and changes to rules do not update existing terminals.
-Use `hc get` to inspect them.
-
 `<address>` is hc's terminal address such as `t7`.
 Every adapter call sets exactly the recorded `HC_SESSION` and drops any inherited `HC_SOCKET`, which hc would otherwise prefer, so a task keeps reaching its own core even when the caller's environment names another one.
 `FM_HC_SOCKET` is the deliberate socket pin tests and labs use instead of an inherited `HC_SOCKET`.
-[Remote second mates](remote-secondmates.md) also pin their shared core socket.
 An input, capture, or close that carries the task label refuses a terminal whose `firstmate.task` or `firstmate.home` label does not match, and a close without a label still refuses a terminal that lacks this home's labels.
 
 ## Operations
@@ -109,63 +96,34 @@ An input, capture, or close that carries the task label refuses a terminal whose
 | Capture | `hc read --lines <n>` |
 | Visible capture | `hc read --lines 0` |
 | Send a line and submit | `hc send` |
-| Submit with confirmation | Use `hc send --wait`, refusing a confirmed draft and guarding idle sends |
+| Submit with confirmation | `hc send --wait`; see submit safety under Limits |
 | Named key | `hc keys` |
 | Current path | `hc get`, the foreground process's `cwd` |
 | Busy state | `hc get`, native `status.state` (`working` is busy) |
 | Agent state | `hc get`, the foreground process and its process group, through the shared classifier |
-| Composer state | `hc read --lines 0` through the shared classifier, with `hc get` native status settling a row that equals a known idle placeholder |
 | Close | `hc kill`, then `hc rm`, then `hc get` must answer not found |
-
-## Away and quiet supervision
-
-The away daemon runs in its own hc terminal without Herdr app presentation labels.
-Firstmate records its exact terminal and closes only that terminal when the daemon stops.
-The daemon checks that the supervisor composer is empty before sending marked input.
 
 ## Limits
 
-- `hc send` always presses Enter, and `hc keys` cannot type arbitrary Unicode text.
+- `hc send` always presses Enter, so hc cannot type without submitting.
   `bin/fm-spawn.sh` pastes and submits the spawn launch line with `hc send` and consumes the Enter that follows it.
-- `hc read` returns plain text, so a harness's dim idle placeholder and a typed copy of the same words arrive as identical characters.
-  The composer reads `empty` when the composer row exactly equals an idle placeholder from the shared set in `bin/fm-composer-lib.sh` and hc's native status is `idle` or `done`.
-  Any other row, a one-character difference, a `working` or `blocked` status, or a terminal without native status reads `unknown` or `pending`, so `exit`, `relaunch`, and away-mode injection refuse.
-  A person who types the placeholder's exact text at a native-idle prompt is the residual: that draft reads `empty` here, where Herdr's styled read would see pending text.
-  The 60-second draft hold inside `hc send` and the `--if idle` condition narrow that window but do not close it.
-- When hc reports idle, Firstmate refuses a confirmed draft and sends with `--if idle` otherwise.
-  An unknown composer can contain a draft that the screen classifier cannot identify.
-  When hc does not report idle, Firstmate sends without the idle condition, so a terminal without native status remains reachable.
-  The screen read and `hc send` are separate, so a draft can appear between them.
-  Away and quiet escalations stay buffered when the supervisor composer cannot be classified.
+- Submitting a message uses one bounded `hc send --wait`.
+  A started turn or a still-working wait confirms it natively; otherwise the adapter falls back to the composer screen, with Enter retries only for a proven pending composer.
+  A blocked terminal (exit 9) returns `unknown` without typing or retrying and is never forced.
 - hc reports one foreground process per terminal.
   When that process is a launcher, the adapter also reads the rest of its process group from `ps`, which works only for terminals on the local machine.
 - Right after a terminal starts, `hc get` can report no foreground process yet, and agent state reads `unreadable` until the shell is up.
-- Secondmates run in their own home, with their terminal labeled for the launching home so that its control and recovery paths can identify it.
-  Control can interrupt, exit, and relaunch an agent in a live terminal.
-  A missing terminal follows secondmate recovery; control does not rebind it.
-  Ship and scout reclaim requires a matching recorded core ID and proof that the recorded agent PID with its recorded start time is no longer live.
-  Records without these identities refuse a missing terminal.
-  If the agent cannot be classified at spawn, its identity is not recorded and reclaim refuses.
-  A detached descendant can survive terminal closure and is not covered by this proof: an hc 0.1.21 lab fixture survived in a separate session with its working directory at `/`.
+- `--secondmate` spawns are refused.
 - A worker inherits `HC_SESSION`, `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, and `HC_SCOPE` from its terminal, and the `config/launch-env-allowlist` floor keeps them; whether a real harness then reports native status under Firstmate's launch is not verified.
-- Naming, ordering, and arranging Herdr.app spaces and tabs need the app window and are not done by Firstmate.
+- Naming a Herdr.app space needs the app window and is not done.
   The `herdr.space`/`herdr.tab` label contract above is the app's documented bridge (its window projects labeled terminals as spaces/tabs and keeps unlabeled ones hidden), verified against a real window: [`verification/runtime-backends.md`](verification/runtime-backends.md#hc) records the live exercise.
-- The `herdr` backend's project-group sidebar tokens, sorted agents view, and group ordering have no equivalent in the hc adapter.
-  The group labels described above do not change the app layout.
-- Firstmate does not change `herdr.pinned` or update `herdr.seen` after creation.
-  Herdr clients own pinning and mark turns seen when a person views them.
-- Firstmate does not place individual workers on an hc machine with `--on`.
-  [Remote second-mate support](remote-secondmates.md) uses a separate remote home and does not place individual workers remotely.
-- Supervision uses a home-filtered `hc events` stream for reported blocked and working states.
-  Its subscription snapshot catches blocked states after reconnect, and polling remains the fallback when the event command, reader, or stream is unavailable.
-  A terminal that does not report native status remains on the polling path.
+- hc has no event stream this adapter consumes; supervision polls like tmux.
 
 ## Tests
 
 `tests/fm-backend-hc.test.sh` pins the adapter against a fake `hc`.
-`tests/fm-remote-secondmate-lifecycle-e2e.test.sh` exercises an hc primary with fake remote `herdr`, `rex`, and `hc` backends and a stub SSH transport.
 `tests/fm-backend-hc-liveness-live-e2e.test.sh` is the default-on live guard: it launches every installed harness bare in a private core and requires `alive`.
-`tests/fm-backend-hc-smoke.test.sh` drives the real binary and event stream in an isolated lab; [`bin/fm-hc-lab.sh`](../bin/fm-hc-lab.sh) owns the isolation and fleet-state tripwire contract, and [`tests/hc-test-safety.sh`](../tests/hc-test-safety.sh) owns guarded test teardown.
+`tests/fm-backend-hc-smoke.test.sh` drives the real binary in an isolated lab; [`bin/fm-hc-lab.sh`](../bin/fm-hc-lab.sh) owns the isolation and metadata-tripwire contract, and [`tests/hc-test-safety.sh`](../tests/hc-test-safety.sh) owns guarded test teardown.
 `tests/fm-backend-hc-appdetect-smoke.test.sh` runs a real `bin/fm-spawn.sh` spawn in the same kind of lab for the app-terminal and explicit cases, and checks that a live app window never selects hc for a marker-less process and starts nothing for a session with no running core.
 The smokes skip when no resolved Core binary or `jq` is available; provisioning and teardown failures fail the test.
 For CI coverage, see [`configuration.md`](configuration.md#runtime-backend-configbackend--fm_backend); the workflow requires `jq` and rejects the `hc not found` skip.

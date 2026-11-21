@@ -30,19 +30,18 @@
 #
 # Visibility in Herdr.app: the app shows a terminal that carries
 # herdr.space=<id> and herdr.tab=<id> labels, and an unknown id becomes a new
-# space or tab. Presentation labels never authorize lifecycle operations.
-# Naming or ordering spaces needs the app window and is not done.
+# space or tab. create_task sets herdr.space=FM_HC_SPACE (default
+# fm-<hometag>) and herdr.tab=<scoped label>, so a home's tasks group in one
+# space with one tab each. Naming the space needs the app window and is not done.
 #
 # Measured limits on hc 0.1.13 and 0.1.14 (docs/hc-backend.md "Limits"):
-#   - `hc send` presses Enter after pasting. When native idle is available, a
-#     visible empty composer and the idle condition guard typed delivery, but
-#     are not atomic together.
-#   - `hc read` is plain text (0.1.21): no styling, no cursor, no draft fact.
-#     The composer verdict therefore rests on screen shape plus native status;
-#     see fm_backend_hc_composer_caps.
+#   - `hc send` always presses Enter after pasting. There is no paste without
+#     submit, so hc cannot type without submitting. `hc send --wait` reports
+#     the turn the send started natively, which is what send_text_submit reads.
 #   - hc reports one foreground process per terminal (`foreground` in
 #     `hc get`), not a process group; when that process is a launcher,
 #     agent_state also reads the rest of its process group from local `ps`.
+#   - hc has no event push this adapter consumes; supervision polls like tmux.
 #
 # Binary gate: FM_HC_BIN wins, else `herdr-core`, else `hc` (the release
 # asset's name and its CLI alias). `<bin> --version` must report `hc x.y.z`
@@ -55,8 +54,6 @@
 . "$FM_BACKEND_LIB_DIR/fm-composer-lib.sh"
 # shellcheck source=bin/fm-agent-process-lib.sh
 . "$FM_BACKEND_LIB_DIR/fm-agent-process-lib.sh"
-# shellcheck source=bin/fm-transition-lib.sh
-. "$FM_BACKEND_LIB_DIR/fm-transition-lib.sh"
 
 # The verified floor: the oldest herdr-core release every adapter surface
 # (including `send --wait` and the `hello` handshake) was exercised against.
@@ -251,43 +248,6 @@ fm_backend_hc_hello() {  # <session>
   printf '%s' "$gen"
 }
 
-# A core ID comes from the same handshake as the protocol gate.
-fm_backend_hc_core_id() {  # <session>
-  local out id
-  out=$(printf '{"jsonrpc":"2.0","method":"hello","params":{"generation":%s},"id":1}\n' \
-    "$FM_BACKEND_HC_GENERATION" | fm_backend_hc_env_run "$1" connect --session "$1" 2>/dev/null) || return 1
-  id=$(printf '%s' "$out" | jq -er 'select(.result.generation == 1) | .result.core.id | select(type == "string" and test("^[A-Za-z0-9_-]+$"))' 2>/dev/null) || return 1
-  printf '%s' "$id"
-}
-
-# Capture only a foreground process positively classified as an agent.
-fm_backend_hc_agent_identity() {  # <target>
-  local json fields pid name argv args start
-  json=$(fm_backend_hc_get "$1") || return 1
-  fields=$(printf '%s' "$json" | jq -er 'select(.state == "live" and .foreground != null) |
-    [(.foreground.pid | tostring), .foreground.name, (.foreground.argv[0] // ""), ((.foreground.argv // []) | join(" "))] | @tsv') || return 1
-  IFS=$'\t' read -r pid name argv args <<EOF
-$fields
-EOF
-  case "$pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
-  [ "$(fm_agent_process_classify "$name" "$argv" "$args" "$pid")" = agent ] || return 1
-  start=$(LC_ALL=C ps -p "$pid" -o lstart= 2>/dev/null) || return 1
-  start=$(printf '%s' "$start" | awk '{$1=$1; print}')
-  [ -n "$start" ] || return 1
-  printf '%s\t%s' "$pid" "$start"
-}
-
-# A successful complete process listing is needed even when the PID is absent.
-fm_backend_hc_agent_identity_gone() {  # <pid> <start>
-  local pid=$1 start=$2 list current
-  case "$pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
-  [ -n "$start" ] || return 1
-  list=$(LC_ALL=C ps -A -o pid=,lstart= 2>/dev/null) || return 1
-  printf '%s\n' "$list" | awk -v pid="$$" '$1 == pid && NF == 6 {found=1} END {exit !found}' || return 1
-  current=$(printf '%s\n' "$list" | awk -v pid="$pid" '$1 == pid {if (NF != 6) exit 1; $1=""; sub(/^ +/, ""); $1=$1; print}') || return 1
-  [ "$current" != "$start" ]
-}
-
 # fm_backend_hc_container_ensure: prove the binary is herdr-core at the
 # verified floor, make sure the session's core answers (hc starts its own
 # core on first use) and speaks protocol generation 1, then print the
@@ -317,30 +277,10 @@ fm_backend_hc_container_ensure() {
 # --no-parent and --outlive-parent keep the terminal independent of whichever
 # hc terminal firstmate itself runs in; --no-notify keeps hc from typing notes
 # into any parent.
-fm_backend_hc_create_task() {  # <session> <window-label> <cwd> [kind]
-  local session=$1 label=$2 cwd=$3 kind=${4:-ship} home scoped dup out address space pref group_key
-  local -a group_labels=()
+fm_backend_hc_create_task() {  # <session> <window-label> <cwd>
+  local session=$1 label=$2 cwd=$3 home scoped dup out address
   home=$(fm_backend_hometag)
   scoped=$(fm_backend_hc_scoped_label "$label")
-  space=${FM_HC_SPACE:-fm-$home}
-  if [ -z "${FM_HC_SPACE:-}" ] && [ "$kind" != secondmate ]; then
-    pref=default
-    if [ -f "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/herdr-presentation-spaces" ]; then
-      pref=$(tr -d '[:space:]' < "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/herdr-presentation-spaces" | tr '[:upper:]' '[:lower:]')
-      case "$pref" in
-        off) ;;
-        ''|on) pref=on ;;
-        *) echo "warning: unrecognized herdr-presentation-spaces value; using default" >&2; pref=default ;;
-      esac
-    fi
-    [ "$pref" = off ] || space="fm-$scoped"
-  fi
-  if [ "$kind" != secondmate ] && [ -f "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/herdr-project-groups" ]; then
-    group_key=$("$FM_BACKEND_LIB_DIR/fm-herdr-groups.sh" order-key "${label#fm-}" "$cwd") || group_key=
-    if [ -n "$group_key" ]; then
-      group_labels=(--label "firstmate.group=${group_key#*.}" --label "firstmate.group-order=$group_key")
-    fi
-  fi
   dup=$(fm_backend_hc_cli "$session" ls --json --label "firstmate.task=$label" --label "firstmate.home=$home" 2>/dev/null) \
     || { echo "error: 'hc ls' failed for session '$session'; cannot create $label" >&2; return 1; }
   if [ -n "$(printf '%s' "$dup" | jq -r '.terminals[]?.address' 2>/dev/null)" ]; then
@@ -350,8 +290,7 @@ fm_backend_hc_create_task() {  # <session> <window-label> <cwd> [kind]
   out=$(fm_backend_hc_cli "$session" run --bg --json --no-parent --outlive-parent --no-notify \
     --cwd "$cwd" \
     --label "firstmate.task=$label" --label "firstmate.home=$home" \
-    --label "herdr.space=$space" --label "herdr.tab=$scoped" \
-    --label "herdr.seen=0" "${group_labels[@]}" 2>&1) \
+    --label "herdr.space=${FM_HC_SPACE:-fm-$home}" --label "herdr.tab=$scoped" 2>&1) \
     || { echo "error: hc run failed for $label: $out" >&2; return 1; }
   address=$(printf '%s' "$out" | jq -r '.address // empty' 2>/dev/null)
   fm_backend_hc_address_valid "$address" || { echo "error: hc run did not return a terminal address for $label (got: $out)" >&2; return 1; }
@@ -407,84 +346,51 @@ fm_backend_hc_current_path() {  # <target> [expected-label]
   printf '%s' "$json" | jq -r '.foreground.cwd // .cwd // empty' 2>/dev/null
 }
 
-# hc reads plain text only, so a harness's dim idle placeholder and a typed
-# draft arrive as the same characters. The classifier is told so (styled=0,
-# placeholder=ask) and settles the one ambiguous shape, a row equal to a known
-# placeholder, with hc's native status as the identity probe: idle proves the
-# row is the harness's own placeholder. Herdr's styled read needs none of this.
 fm_backend_hc_composer_caps() {
-  printf 'styled=0\ncursor=0\nidentity=1\nplaceholder=ask\nrows=%s\n' "$FM_COMPOSER_CAPTURE_LINES"
-}
-
-# fm_backend_hc_composer_identity: "<app>\t<state>" from hc's native status,
-# the lazy identity probe the classifier asks for (need-identity). Prints
-# nothing when the terminal reports no status; the caller passes probe-absent.
-fm_backend_hc_composer_identity() {  # <target>
-  local json app state
-  json=$(fm_backend_hc_get "$1") || return 1
-  app=$(printf '%s' "$json" | jq -r '.status.app // ""' 2>/dev/null) || return 1
-  state=$(printf '%s' "$json" | jq -r '.status.state // ""' 2>/dev/null) || return 1
-  [ -n "$state" ] || return 1
-  printf '%s\t%s' "$app" "$state"
+  printf 'styled=0\ncursor=0\nidentity=0\nrows=%s\n' "$FM_COMPOSER_CAPTURE_LINES"
 }
 
 fm_backend_hc_composer_state() {  # <target> [expected-label] -> empty|pending|pending-unproven|unknown
-  local cap caps verdict identity
+  local cap verdict
   cap=$(fm_backend_hc_visible_capture "$1" "${2:-}") || { printf 'unknown'; return 0; }
-  caps=$(fm_backend_hc_composer_caps)
-  verdict=$(fm_composer_classify_screen "$caps" "$cap")
-  if [ "$verdict" = need-identity ]; then
-    if ! identity=$(fm_backend_hc_composer_identity "$1" 2>/dev/null) || [ -z "$identity" ]; then
-      identity='probe-absent'
-    fi
-    verdict=$(fm_composer_classify_screen "$caps" "$cap" '' "$identity")
-    [ "$verdict" != need-identity ] || verdict=unknown
-  fi
+  verdict=$(fm_composer_classify_screen "$(fm_backend_hc_composer_caps)" "$cap")
+  [ "$verdict" != need-identity ] || verdict=unknown
   printf '%s' "$verdict"
 }
 
-# hc has no literal paste. When it reports idle, guard its combined paste and
-# submit with the shared composer classifier and hc's native idle condition.
-# Other statuses use hc's ordinary send, as herdr does for non-Claude panes.
-# A screen read and send are separate; a concurrent draft can still race them.
+# fm_backend_hc_send_text_submit: one `hc send --wait`, which pastes, presses
+# Enter, and reports the turn it started. Echoes
+# empty|pending|pending-unproven|unknown|send-failed, a subset of the
+# proof-carrying submit vocabulary.
+#
+# A started turn or a still-working wait confirms the submit natively, which
+# no composer text can fake. A program that never reports status answers
+# started:null once the bounded wait times out; the send still typed and
+# entered, so the verdict falls back to the composer screen, and only a
+# proven pending composer gets Enter retries through the shared loop. A
+# blocked terminal refuses with exit 9 before typing - unknown, with a
+# diagnostic and no retries, never forced. The other structured refusals
+# (3 not_found, 11 finished) and any other failure are send-failed.
 fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <settle> [expected-label]
   local target=$1 text=$2 retries=$3 sleep_s=$4 settle=$5 expected=${6:-}
-  local wait_secs out rc started wait_status verdict json native
-  local -a idle_guard=()
+  local wait_secs out rc started wait_status verdict
   case "$retries" in ''|*[!0-9]*) retries=1 ;; esac
   case "$sleep_s" in ''|*[!0-9.]*) sleep_s=0.4 ;; esac
   case "$settle" in ''|*[!0-9.]*) settle=0 ;; esac
   fm_backend_hc_target_ready "$target" "$expected" || { printf 'send-failed'; return 0; }
-  json=$(fm_backend_hc_get "$target") || { printf 'send-failed'; return 0; }
-  native=$(printf '%s' "$json" | jq -r '.status.state // ""' 2>/dev/null) || { printf 'send-failed'; return 0; }
-  if [ "$native" = idle ]; then
-    verdict=$(fm_backend_hc_composer_state "$target" "$expected")
-    if [ "$verdict" = pending ]; then
-      echo "error: hc composer contains a draft" >&2
-      printf 'send-failed'
-      return 0
-    fi
-    idle_guard=(--if idle)
-  fi
-  fm_backend_hc_target_ready "$target" "$expected" || { printf 'send-failed'; return 0; }
   wait_secs=$(awk -v r="$retries" -v s="$sleep_s" 'BEGIN { v = r * s; if (v < 1) v = 1; printf "%d", (v == int(v) ? v : int(v) + 1) }' 2>/dev/null)
   case "$wait_secs" in ''|*[!0-9]*|0) wait_secs=1 ;; esac
   out=$(fm_backend_hc_cli "$FM_BACKEND_HC_SESSION" send --json "$FM_BACKEND_HC_ADDRESS" \
-    "${idle_guard[@]}" --wait --timeout "$wait_secs" -- "$text" 2>&1)
+    --wait --timeout "$wait_secs" -- "$text" 2>&1)
   rc=$?
-  if [ "$rc" -eq 10 ] && [ "${#idle_guard[@]}" -gt 0 ]; then
-    # hc's status-mismatch response proves the conditional send typed nothing.
-    fm_backend_hc_target_ready "$target" "$expected" || { printf 'send-failed'; return 0; }
-    out=$(fm_backend_hc_cli "$FM_BACKEND_HC_SESSION" send --json "$FM_BACKEND_HC_ADDRESS" \
-      --wait --timeout "$wait_secs" -- "$text" 2>&1)
-    rc=$?
-  fi
   case "$rc" in
     0) ;;
-    9) echo "error: hc target is blocked; no text was sent" >&2; printf 'send-failed'; return 0 ;;
-    10) echo "error: hc target is not idle; no text was sent" >&2; printf 'send-failed'; return 0 ;;
-    3|11) printf 'send-failed'; return 0 ;;
-    *) printf 'unknown'; return 0 ;;
+    9)
+      echo "error: hc send refused $target - the terminal is blocked waiting on input (never forced): $out" >&2
+      printf 'unknown'
+      return 0
+      ;;
+    *) printf 'send-failed'; return 0 ;;
   esac
   started=$(printf '%s' "$out" | jq -r '.started // empty' 2>/dev/null)
   wait_status=$(printf '%s' "$out" | jq -r '.wait.status // empty' 2>/dev/null)
@@ -493,7 +399,14 @@ fm_backend_hc_send_text_submit() {  # <target> <text> <retries> <enter-sleep> <s
     return 0
   fi
   [ "$settle" = 0 ] || sleep "$settle"
-  fm_backend_hc_composer_state "$target" "$expected"
+  verdict=$(fm_backend_hc_composer_state "$target" "$expected")
+  case "$verdict" in
+    pending|pending-unproven)
+      fm_composer_submit_retry_core fm_backend_hc_send_key fm_backend_hc_composer_state \
+        "$target" "$retries" "$sleep_s" "$expected"
+      ;;
+    *) printf '%s' "$verdict" ;;
+  esac
 }
 
 # fm_backend_hc_busy_state: hc's native agent status. `working` is busy; the
@@ -584,72 +497,4 @@ fm_backend_hc_group_has_agent() {  # <pid>
 $(LC_ALL=C ps -A -o pid=,pgid=,comm= 2>/dev/null)
 EOF
   return 1
-}
-
-# The CLI's first events line is an atomic subscription snapshot. The reader
-# projects it and subsequent status events into the shared transition policy.
-fm_backend_hc_events_capable() {  # <session>
-  local help
-  fm_backend_hc_atom_valid "$1" || return 1
-  fm_backend_hc_version_check >/dev/null 2>&1 || return 1
-  command -v python3 >/dev/null 2>&1 || return 1
-  [ -r "$FM_BACKEND_LIB_DIR/backends/hc-eventwait.py" ] || return 1
-  help=$(fm_backend_hc_cli "$1" events --help 2>/dev/null) || return 1
-  [[ "$help" == *--label* && "$help" == *--json* ]]
-}
-
-fm_backend_hc_commit_transition() {  # <state_dir> <session> <record>
-  fm_transition_commit "$1" .hc-escalated- "$2" "$3"
-}
-
-fm_backend_hc_clear_transition() {  # <state_dir> <window>
-  fm_transition_clear "$1" .hc-escalated- "$2"
-}
-
-fm_backend_hc_wait_transition() {  # <session> <timeout> <state_dir> <window...>
-  local session=$1 timeout=$2 state=$3 bin home w address line record hit rc=1 reader_rc=0
-  shift 3
-  local addresses=()
-  if [ "${FM_BACKEND_EVENTS_CAPABILITY_CONFIRMED:-0}" != 1 ]; then
-    fm_backend_hc_events_capable "$session" || return 2
-  fi
-  fm_backend_hc_atom_valid "$session" || return 2
-  for w in "$@"; do
-    fm_backend_hc_parse_target "$w" || continue
-    [ "$FM_BACKEND_HC_SESSION" = "$session" ] || continue
-    addresses+=("$FM_BACKEND_HC_ADDRESS")
-  done
-  [ "${#addresses[@]}" -gt 0 ] || return 2
-  bin=$(fm_backend_hc_bin) || return 2
-  home=$(fm_backend_hometag) || return 2
-  local fifo_dir fifo reader_pid
-  fifo_dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-hc-eventwait.XXXXXX") || return 2
-  fifo="$fifo_dir/events"
-  if ! mkfifo "$fifo"; then rm -rf "$fifo_dir"; return 2; fi
-  python3 "$FM_BACKEND_LIB_DIR/backends/hc-eventwait.py" "$bin" "$session" "${FM_HC_SOCKET:-}" "$timeout" "$home" "${addresses[@]}" > "$fifo" 2>/dev/null &
-  reader_pid=$!
-  if ! exec 9< "$fifo"; then
-    kill "$reader_pid" 2>/dev/null || true
-    wait "$reader_pid" 2>/dev/null || true
-    rm -rf "$fifo_dir"
-    return 2
-  fi
-  if ! IFS= read -r -u 9 line || [ "$line" != @subscribed ]; then rc=2; fi
-  while [ "$rc" -eq 1 ] && IFS= read -r line <&9; do
-    address=$(printf '%s' "$line" | cut -f1)
-    record=$(fm_transition_record "$address" "" "" "$(printf '%s' "$line" | cut -f2)" "$(printf '%s' "$line" | cut -f3)")
-    if hit=$(fm_transition_apply "$state" .hc-escalated- "$session" "$record"); then
-      printf '%s' "$hit"
-      rc=0
-      break
-    fi
-  done
-  [ "$rc" -eq 1 ] || kill "$reader_pid" 2>/dev/null || true
-  wait "$reader_pid" 2>/dev/null || reader_rc=$?
-  exec 9<&-
-  rm -rf "$fifo_dir"
-  [ "$rc" -eq 0 ] && return 0
-  [ "$rc" -eq 2 ] && return 2
-  [ "$reader_rc" -eq 0 ] && return 1
-  return 2
 }

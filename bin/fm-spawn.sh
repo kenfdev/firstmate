@@ -79,15 +79,16 @@
 #   makes a harness switch one ordinary relaunch. It refuses unless the
 #   recorded endpoint is positively agent-free on a backend with both a
 #   recovery-grade agent-state classifier and replacement-agent support
-#   (tmux, herdr, rex, or hc), and clears the previous harness's per-task wiring
+#   (tmux or herdr), and clears the previous harness's per-task wiring
 #   before arming the new incarnation. T3 Code has the classifier but refuses
 #   relaunch because a thread keeps its conversation across turns and provider
 #   changes. Two verdicts are agent-free: a `dead`
 #   endpoint is ADOPTED as-is, while an endpoint PROVEN gone is RE-CREATED in the recorded
 #   worktree and the republished record rebinds the task to it. That proof is
 #   its own step, because a backend's `missing` also covers an endpoint that is
-#   merely unreachable from here. Herdr, Rex, and hc can provide that proof
-#   under their respective identity checks. A tmux `missing` always refuses: a task record carries no socket
+#   merely unreachable from here - and it is only available on HERDR, which must
+#   still read the recorded pane as gone once that session's server is running
+#   again. A tmux `missing` always refuses: a task record carries no socket
 #   identity for its endpoint, so no read here can tell a destroyed window from
 #   one on a tmux server this process cannot address. An endpoint that turns out
 #   to have survived refuses too. The worktree is reused untouched either way; a
@@ -144,7 +145,7 @@
 #   top-level shell into it, because a restart restores that shell's cwd.
 #   codex-app is not a known backend yet; docs/codex-app-backend.md owns that
 #   blocked backend contract. Default tmux spawns do not write backend= to meta;
-#   absent backend= means tmux. Orca, cmux, paseo, and tern do not support
+#   absent backend= means tmux. Orca, cmux, paseo, tern, and hc do not support
 #   --secondmate spawns.
 #   A rex crewmate or scout opens one tab in the Rex session the launching
 #   firstmate runs in when it runs directly inside Rex, otherwise in its home's
@@ -1345,7 +1346,7 @@ fi
 spawn_remote_secondmate() {
   local id=$1 remote host root home harness positional model effort backend out rc meta tmp
   local remote_backend remote_target remote_harness remote_herdr_session registry_lock remote_lock remote_generation
-  local remote_rex_session_id remote_rex_server remote_rex_ok remote_hc_session remote_hc_terminal
+  local remote_rex_session_id remote_rex_server remote_rex_ok
   local remote_traceparent remote_recorded_traceparent sm_primary_head sync_out sync_rc account_config
   local -a launch_args
   id=${POS[0]:-}
@@ -1451,9 +1452,9 @@ spawn_remote_secondmate() {
     fi
   fi
   # A remote second mate runs only on a backend whose session-provider server
-  # outlives every SSH connection that supervises it. New routes prefer hc
-  # when the primary uses hc, otherwise herdr; rex is an explicit choice.
-  # Without an explicit selection a relaunch
+  # outlives every SSH connection that supervises it: herdr (its server belongs
+  # to the host's GUI login session) is the default; rex runs on the host's
+  # persistent personal rex server. Without an explicit selection a relaunch
   # keeps the backend its record names, and a record written before rex
   # existed names none, so it is herdr. bin/fm-remote-doctor.sh gates that host
   # on the selected backend, and the remote home's config/backend never
@@ -1462,21 +1463,13 @@ spawn_remote_secondmate() {
   if [ -z "$backend" ] && [ -f "$meta" ]; then
     backend=$(fm_meta_get "$meta" remote_backend)
   fi
-  if [ -z "$backend" ]; then
-    if [ -f "$meta" ]; then
-      backend=herdr
-    elif [ "$(fm_backend_name)" = hc ]; then
-      backend=hc
-    else
-      backend=herdr
-    fi
-  fi
-  case "$backend" in
-  herdr | rex | hc) ;;
+  case "${backend:--}" in
+  -) backend=herdr ;;
+  herdr | rex) ;;
   *)
     fm_lock_release "$registry_lock" || true
     fm_lock_release "$SPAWN_TASK_LOCK" || true
-    echo "error: a remote secondmate runs only on the herdr, rex, or hc backend, not '$backend'" >&2
+    echo "error: a remote secondmate runs only on the herdr or rex backend, not '$backend'" >&2
     return 1
     ;;
   esac
@@ -1557,11 +1550,7 @@ spawn_remote_secondmate() {
     remote_traceparent=$(FM_TRACE_CONTEXT=on fm_trace_context_resolve "$CONFIG" "$meta" || true)
   fi
   launch_args=("$id" "$harness" "$model" "$effort" "$backend")
-  if [ "$backend" = hc ] && [ -f "$meta" ]; then
-    launch_args+=("$remote_traceparent" --require-existing)
-  elif [ -n "$remote_traceparent" ]; then
-    launch_args+=("$remote_traceparent")
-  fi
+  [ -z "$remote_traceparent" ] || launch_args+=("$remote_traceparent")
   if out=$("$SCRIPT_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh launch \
     "${launch_args[@]}" </dev/null 2>&1); then
     rc=0
@@ -1606,19 +1595,6 @@ spawn_remote_secondmate() {
         fm_lock_release "$registry_lock" || true
         fm_lock_release "$SPAWN_TASK_LOCK" || true
         echo "error: remote launch returned Herdr session '${remote_herdr_session:-missing}', expected 'fm-remote' or a code-root-derived 'fm-remote-<id>'; preserving the remote route for reconciliation" >&2
-        return 1
-      fi
-      ;;
-    hc)
-      remote_hc_session=$(printf '%s\n' "$out" | sed -n 's/^hc_session=//p' | tail -1)
-      remote_hc_terminal=$(printf '%s\n' "$out" | sed -n 's/^hc_terminal=//p' | tail -1)
-      if ! fm_remote_hc_session_valid "$remote_hc_session" \
-        || [ "$remote_target" != "$remote_hc_session:$remote_hc_terminal" ] \
-        || ! fm_backend_source hc || ! fm_backend_hc_address_valid "$remote_hc_terminal"; then
-        fm_lock_release "$remote_lock" || true
-        fm_lock_release "$registry_lock" || true
-        fm_lock_release "$SPAWN_TASK_LOCK" || true
-        echo "error: remote launch returned malformed hc route metadata; preserving the remote route for reconciliation" >&2
         return 1
       fi
       ;;
@@ -1671,7 +1647,6 @@ spawn_remote_secondmate() {
     echo "remote_backend=$remote_backend"
     case "$remote_backend" in
       herdr) echo "remote_herdr_session=$remote_herdr_session" ;;
-      hc) echo "remote_hc_session=$remote_hc_session"; echo "remote_hc_terminal=$remote_hc_terminal" ;;
       rex)
         echo "remote_rex_session_id=$remote_rex_session_id"
         echo "remote_rex_server=$remote_rex_server"
@@ -2434,6 +2409,10 @@ if [ "$RELAUNCH" -eq 0 ]; then
     echo "error: backend=tern does not support --secondmate spawns yet" >&2
     exit 1
   fi
+  if [ "$BACKEND" = hc ] && [ "$KIND" = secondmate ]; then
+    echo "error: backend=hc does not support --secondmate spawns yet" >&2
+    exit 1
+  fi
   fm_backend_runtime_check "$BACKEND" || exit 1
   if [ "$BACKEND" = rex ]; then
     fm_backend_rex_local_server_ensure || exit 1
@@ -2535,7 +2514,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   # endpoint was DESTROYED" with "the endpoint is UNREACHABLE from here right
   # now", and an unreachable endpoint can still hold the live agent this
   # relaunch would duplicate. So absence is PROVEN before it may rebind, never
-  # inferred from a failed read - Herdr, Rex, and hc can permit task rebind:
+  # inferred from a failed read - and only HERDR and REX can prove it:
   #   herdr - the recorded session's server is started, and the recorded pane is
   #           RE-READ through that session's own socket. `dead` means the pane
   #           survived the restart and is adopted after all; `alive` means the
@@ -2553,8 +2532,6 @@ if [ "$RELAUNCH" -eq 1 ]; then
   #           from "on a server I cannot see". A tmux `missing` therefore stays
   #           as deadlocked as it was before this change - deliberately, and
   #           with the reason stated rather than guessed past.
-  #   hc    - rechecks the recorded core ID, terminal and agent identity;
-  #           secondmate replacement remains with its separate recovery path.
   # Every transient or self-contradicting read stays `unreadable`/`ambiguous`
   # and refuses as it always did (bin/fm-backend.sh's fm_backend_agent_state
   # owns that vocabulary). The proof itself lives in one place for the whole
@@ -5004,21 +4981,6 @@ if [ "$RELAUNCH" -eq 1 ]; then
     T=$RELAUNCH_TARGET
     WT_TARGET=$T
     SES=${T%%:*}
-    if [ "$BACKEND" = hc ]; then
-      HC_SES=${T%%:*}
-      HC_TERMINAL=${T#*:}
-      HC_CORE=$(fm_backend_hc_core_id "$HC_SES" 2>/dev/null || true)
-    fi
-  elif [ "$BACKEND" = hc ]; then
-    HC_SES=${RELAUNCH_TARGET%%:*}
-    HC_CORE=$(fm_backend_hc_core_id "$HC_SES") || exit 1
-    if [ "$HC_CORE" != "$(fm_meta_get "$RELAUNCH_META" hc_core)" ]; then
-      echo "error: hc core changed before reclaiming $ID; refusing to launch" >&2
-      exit 1
-    fi
-    HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$WT" "$KIND") || exit 1
-    T="$HC_SES:$HC_TERMINAL"
-    WT_TARGET=$T
   elif [ "$BACKEND" = rex ]; then
     # The recorded endpoint is authoritatively gone, so there is nothing to
     # adopt: create ONE fresh endpoint for the same task, opened directly in the
@@ -5413,8 +5375,7 @@ EOF
     ;;
   hc)
     HC_SES=$(fm_backend_hc_container_ensure) || exit 1
-    HC_CORE=$(fm_backend_hc_core_id "$HC_SES" 2>/dev/null || true)
-    HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$PROJ_ABS" "$KIND") || exit 1
+    HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$PROJ_ABS") || exit 1
     T="$HC_SES:$HC_TERMINAL"
     ;;
   orca)
@@ -7365,7 +7326,7 @@ SPAWN_META_PATH=$SPAWN_META_TMP
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal hc_core hc_agent_pid hc_agent_start home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7463,7 +7424,6 @@ preserve_relaunch_meta() {
   if [ "$BACKEND" = hc ]; then
     echo "hc_session=$HC_SES"
     echo "hc_terminal=$HC_TERMINAL"
-    echo "hc_core=${HC_CORE:-}"
   fi
   if [ "$KIND" = secondmate ]; then
     echo "home=$PROJ_ABS"
@@ -8280,27 +8240,6 @@ if [ "$SPAWN_META_LOCK_HELD" != 1 ]; then
   SPAWN_META_LOCK=$(fm_meta_lock_path "$STATE/$ID.meta") || exit 1
   fm_lock_acquire_wait "$SPAWN_META_LOCK"
   SPAWN_META_LOCK_HELD=1
-fi
-if [ "$BACKEND" = hc ] && [ "$KIND" != secondmate ]; then
-  HC_AGENT_IDENTITY=
-  for ((HC_ID_POLL=0; HC_ID_POLL<20; HC_ID_POLL++)); do
-    HC_AGENT_IDENTITY=$(fm_backend_hc_agent_identity "$T" 2>/dev/null || true)
-    [ -z "$HC_AGENT_IDENTITY" ] || break
-    sleep 0.1
-  done
-  if [ -n "$HC_AGENT_IDENTITY" ] && [ "${HC_CORE:-}" = "$(fm_backend_hc_core_id "$HC_SES" 2>/dev/null || true)" ]; then
-    IFS=$'\t' read -r HC_AGENT_PID HC_AGENT_START <<EOF
-$HC_AGENT_IDENTITY
-EOF
-    SPAWN_META_TMP="$STATE/.$ID.meta.hc-identity.${BASHPID:-$$}"
-    if ! spawn_meta_rewrite_before_pr "$STATE/$ID.meta" "$SPAWN_META_TMP" "hc_agent_pid hc_agent_start" \
-      "hc_agent_pid=$HC_AGENT_PID" "hc_agent_start=$HC_AGENT_START" ||
-      ! fm_backlog_atomic_transition publish "$SPAWN_META_TMP" "$STATE/$ID.meta" "task record" "$STATE"; then
-      echo "warning: could not record hc agent identity for $ID; missing-endpoint reclaim will refuse" >&2
-      rm -f "$SPAWN_META_TMP" 2>/dev/null || true
-    fi
-    SPAWN_META_TMP=
-  fi
 fi
 SPAWN_DEFERRED_SIGNAL=
 if [ "$BACKLOG_TRANSITION" = 1 ]; then
