@@ -74,8 +74,8 @@
 #                A bare composer's WRAP region (typed input continuing on the
 #                rows beneath the glyph row) is bounded by blank rows, by
 #                structural edges, and by the FURNITURE rows a harness draws
-#                directly below its composer - omp's status row and
-#                braille-only animation rows (declared once below, next to
+#                directly below its composer - omp's and Claude's status
+#                rows and braille-only animation rows (declared once below, next to
 #                the idle placeholders) - none of which is ever typed input.
 #   left-bar   - opencode: rows prefixed by a heavy left bar `┃` with no
 #                closing border, holding the idle hint, blank rows, and a
@@ -628,9 +628,12 @@ FM_COMPOSER_SHELL_PROMPT_GLYPHS=$(printf '%s\n' '>' '$' '%' '#')
 # after its `❯` glyph (verified live, Command Code 1.74.1); its truecolor is too
 # bright for the default ghost ceiling, so fm_composer_classify_screen reads its
 # screen with a raised one. kiro's bare `›` composer needs no entry here: see
-# FM_COMPOSER_HINTED_IDLE_RE_DEFAULT below. FM_COMPOSER_IDLE_RE overrides for an unverified harness;
+# FM_COMPOSER_HINTED_IDLE_RE_DEFAULT below. Claude's attached-client view
+# renders `Ask Claude…` idle and `Type to queue a prompt…` while a turn runs,
+# each after its bare `❯` glyph and ending in U+2026 (recorded from a plain
+# capture only; see FM_COMPOSER_CLAUDE_STATUS_RE_DEFAULT below). FM_COMPOSER_IDLE_RE overrides for an unverified harness;
 # matching is case-insensitive.
-FM_COMPOSER_IDLE_RE_DEFAULT='^Type a message\.\.\.$|^Ask anything(\.\.\.|…)|^Plan, search, build anything$|^Add a follow-up$|^Ask Devin to build features, fix bugs, or work on your code$|^Ask your question\.\.\.$|^Type your message\.\.\.$|^Type to queue message\.\.\.$'
+FM_COMPOSER_IDLE_RE_DEFAULT='^Type a message\.\.\.$|^Ask anything(\.\.\.|…)|^Plan, search, build anything$|^Add a follow-up$|^Ask Devin to build features, fix bugs, or work on your code$|^Ask your question\.\.\.$|^Type your message\.\.\.$|^Type to queue message\.\.\.$|^Ask Claude…$|^Type to queue a prompt…$'
 
 # KIRO ONLY (fm_composer_kiro_scope): idle placeholders that carry a submit hint
 # typed input never renders, so the whole anchored row proves an empty composer
@@ -680,6 +683,19 @@ FM_COMPOSER_MODE_HINT_RE_DEFAULT='^[[:space:]]*(⏵|⏸)'
 # a middle dot. It is consulted only as the boundary BELOW a bare composer,
 # never on the composer row itself.
 FM_COMPOSER_OMP_STATUS_RE_DEFAULT='^[[:space:]]*(π|󰵗)[[:space:]]+·[[:space:]]|^[[:space:]]*'"$FM_OMP_SPINNER_FRAMES_RE"'[[:space:]]+[0-9]+[smh]([[:space:]]|$)|[[:space:]]·[[:space:]].*[0-9]+(\.[0-9]+)?%/[0-9]+K'
+# Claude's attached-client view draws a one-row status line directly BELOW its
+# bare `❯` composer, with no rule between them (recorded through Herdr on
+# 2026-11-30 from a plain capture; Claude version not recorded):
+# `Claude  ready  Opus 5.5 (recommended) · Auto · Bypass Permissions
+# · 1 client attached    Enter send · …` idle, and `Claude  ⠧ working 21s
+# Sonnet 5.5 · … · 1 client attached    Enter send · Ctrl+D quit` busy. Without
+# this rule the bare wrap region swallows that row and an idle pane reads
+# `pending`. The row is
+# furniture only when it opens with `Claude`, then `ready` or a spinner frame
+# with `working` and an elapsed cell, AND carries the `· <n> client(s)
+# attached` cell, so a wrapped typed row opening with the word Claude stays
+# composer input. It is consulted exactly where omp's status row is.
+FM_COMPOSER_CLAUDE_STATUS_RE_DEFAULT='^[[:space:]]*Claude[[:space:]]+(ready|'"$FM_OMP_SPINNER_FRAMES_RE"'[[:space:]]+working[[:space:]]+[0-9]+[smh])[[:space:]].*·[[:space:]]+[0-9]+[[:space:]]+clients?[[:space:]]+attached([[:space:]]|$)'
 # Pi's footer stats row opens at column 0 with the session cost when every
 # token counter is zero (`$0.000 (sub) 5.4%/272k (auto)` on pi 0.85.1).
 # That leading `$` is a cost cell, not a dead-shell prompt, only when a digit
@@ -1517,6 +1533,14 @@ _fm_composer_row_is_omp_status() {  # <trimmed-row>
   fm_composer_idle_matches "$1" "${FM_COMPOSER_OMP_STATUS_RE:-$FM_COMPOSER_OMP_STATUS_RE_DEFAULT}" sensitive
 }
 
+# _fm_composer_row_is_status_furniture: 0 when the trimmed row is a harness
+# status line drawn directly below a bare composer - omp's (above) or Claude's
+# attached-client status row (FM_COMPOSER_CLAUDE_STATUS_RE_DEFAULT).
+_fm_composer_row_is_status_furniture() {  # <trimmed-row>
+  _fm_composer_row_is_omp_status "$1" && return 0
+  fm_composer_idle_matches "$1" "${FM_COMPOSER_CLAUDE_STATUS_RE:-$FM_COMPOSER_CLAUDE_STATUS_RE_DEFAULT}" sensitive
+}
+
 # _fm_composer_row_is_pi_status: 0 when the trimmed row is Pi's dollar-first
 # footer stats row (FM_COMPOSER_PI_STATUS_RE_DEFAULT above). Furniture below
 # the separated pair; a `$` cost cell must not count as a dead-shell prompt.
@@ -1580,7 +1604,7 @@ _fm_composer_wrap_region_ok() {  # <plain-screen> <glyph-row> <cursor-row>
     fm_composer_normalize_trim_var trimmed
     [ -n "$trimmed" ] || return 1
     if fm_composer_row_has_edge "$trimmed"; then return 1; fi
-    if _fm_composer_row_is_omp_status "$trimmed"; then return 1; fi
+    if _fm_composer_row_is_status_furniture "$trimmed"; then return 1; fi
     if _fm_composer_row_is_braille_furniture "$trimmed"; then return 1; fi
     if fm_composer_leading_shell_glyph_var glyph "$trimmed"; then return 1; fi
     row=$((row + 1))
@@ -1858,8 +1882,8 @@ _fm_composer_leftbar_floor_row() {  # <trimmed-row>
 # a harness's own furniture drawn below its composer, given <proof-glyph> - the
 # agent glyph that proved the envelope above it. Exactly four things qualify,
 # every one of them already owned elsewhere in this file:
-#   - omp's status row and braille-only animation rows, the two furniture rows
-#     that already bound a bare composer's wrap region;
+#   - omp's and Claude's status rows and braille-only animation rows, the
+#     furniture rows that already bound a bare composer's wrap region;
 #   - claude's permission-mode hint row (FM_COMPOSER_MODE_HINT_RE_DEFAULT);
 #   - a row leading with an agent glyph OTHER than the one that proved the
 #     envelope. One pane runs one harness, so a foreign prompt glyph is never
@@ -1872,7 +1896,7 @@ _fm_composer_leftbar_floor_row() {  # <trimmed-row>
 _fm_composer_row_is_composer_furniture() {  # <trimmed-row> <proof-glyph>
   local row=$1 proof=$2 glyph=''
   [ -n "$row" ] || return 1
-  _fm_composer_row_is_omp_status "$row" && return 0
+  _fm_composer_row_is_status_furniture "$row" && return 0
   _fm_composer_row_is_braille_furniture "$row" && return 0
   fm_composer_idle_matches "$row" \
     "${FM_COMPOSER_MODE_HINT_RE:-$FM_COMPOSER_MODE_HINT_RE_DEFAULT}" sensitive && return 0
@@ -2109,7 +2133,7 @@ _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>
       fm_composer_normalize_trim_var trimmed
       [ -n "$trimmed" ] || break
       fm_composer_row_has_edge "$trimmed" && break
-      _fm_composer_row_is_omp_status "$trimmed" && break
+      _fm_composer_row_is_status_furniture "$trimmed" && break
       _fm_composer_row_is_braille_furniture "$trimmed" && break
       FM_COMPOSER_SELECTED_LAST=$next
       next=$((next + 1))

@@ -689,6 +689,44 @@ test_matrix_omp_status_row_bounds_bare_composer() {
   pass "matrix: omp's status row bounds the bare composer's wrap region"
 }
 
+test_matrix_claude_attached_status_row_and_placeholders() {
+  # Claude's attached-client view draws a bare `❯` composer with no closing
+  # rule and its own status row directly below it, recorded through Herdr on
+  # 2026-11-30 (plain capture) from an idle and a busy remote Claude pane.
+  # Without the status-row rule the bare wrap region swallows that row, so an
+  # idle pane read `pending`: every doorbell was skipped and every exit refused.
+  local rule idle_row busy_row idle busy bare_plain rv typed_bright typed_dim bright near_miss
+  rule='──────────────────────────────────────────────────────────────────'
+  idle_row=' Claude  ready  Opus 5.5 (recommended) · Auto · Bypass Permissions · 1 client attached                        Enter send · Esc cancel · Ctrl+O settings · Ctrl+D quit'
+  busy_row=' Claude  ⠧ working 21s  Sonnet 5.5 · Auto · Bypass Permissions · 1 client attached    Enter send · Ctrl+D quit'
+  idle="$rule"$'\n'"❯ ${ESC}[2mAsk Claude…${ESC}[0m"$'\n'"$idle_row"
+  busy="$rule"$'\n'"❯ ${ESC}[2mType to queue a prompt…${ESC}[0m"$'\n'"$busy_row"
+  bare_plain="$rule"$'\n'"❯ "$'\n'"$idle_row"
+  # The terminal draws the cell under its cursor in reverse video, which ghost
+  # stripping keeps; the anchored placeholder is what proves the remnant.
+  rv="$rule"$'\n'"❯ ${ESC}[7mA${ESC}[0;2msk Claude…${ESC}[0m"$'\n'"$idle_row"
+  assert_screen "idle Claude attached view (Ask Claude…)" empty "$CAPS_STYLED" "$idle"
+  assert_screen "busy Claude attached view (Type to queue a prompt…)" empty "$CAPS_STYLED" "$busy"
+  assert_screen "idle Claude placeholder with a reverse-video cursor cell" empty "$CAPS_STYLED" "$rv"
+  assert_screen "empty Claude composer above its status row on a plain capture" empty "$CAPS_PLAIN" "$bare_plain"
+  # Non-vacuousness: the same idle pane whose status row lacks the client
+  # cell is not furniture, and the swallowed row turns the verdict to pending.
+  near_miss="$rule"$'\n'"❯ ${ESC}[2mAsk Claude…${ESC}[0m"$'\n'' Claude  ready  Opus 5.5 (recommended) · Auto · Bypass Permissions'
+  assert_screen "a status-looking row without the client cell stays input" pending "$CAPS_STYLED" "$near_miss"
+  # Typed text after the glyph stays pending, placeholder words included.
+  typed_dim="$rule"$'\n'"❯ ${ESC}[2mAsk Claude…${ESC}[0m my draft"$'\n'"$idle_row"
+  typed_bright="$rule"$'\n'"❯ Ask Claude… my draft"$'\n'"$idle_row"
+  bright="$rule"$'\n'"❯ Ask Claude…"$'\n'"$idle_row"
+  assert_screen "typed text behind the dim placeholder is pending" pending "$CAPS_STYLED" "$typed_dim"
+  assert_screen "Ask Claude… followed by typed text is pending" pending "$CAPS_STYLED" "$typed_bright"
+  assert_screen "placeholder words at normal intensity are pending" pending "$CAPS_STYLED" "$bright"
+  assert_screen "other typed text is pending" pending "$CAPS_STYLED" "$rule"$'\n'"❯ fix the login bug"$'\n'"$idle_row"
+  assert_screen "Ask Claude… followed by typed text is not empty on a plain capture" unknown "$CAPS_PLAIN" "$typed_bright"
+  # A wrapped typed row that opens with the word Claude is composer input.
+  assert_screen "a wrapped row opening with Claude stays input" pending "$CAPS_STYLED" "$rule"$'\n'"❯ please ask"$'\n'"Claude  ready to merge this"
+  pass "matrix: Claude's attached-view status row bounds its composer; its exact placeholders read empty"
+}
+
 # codex_cell <grey> <glyph>: one codex 0.154 starfield cell exactly as the
 # harness draws it - a truecolor grey foreground, the composer's grey
 # background, the braille glyph, then a reset.
@@ -1743,6 +1781,7 @@ test_matrix_cursor_reverse_video_placeholder_remnant
 test_matrix_cursor_fully_dim_placeholder
 test_matrix_herdr_halfblock_rule_bounds_bare_wrap
 test_matrix_omp_status_row_bounds_bare_composer
+test_matrix_claude_attached_status_row_and_placeholders
 test_matrix_codex_idle_starfield_furniture
 test_matrix_pi_separated_needs_identity
 test_matrix_pi_dollar_status_footer_is_empty
