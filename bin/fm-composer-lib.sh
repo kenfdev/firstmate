@@ -628,12 +628,10 @@ FM_COMPOSER_SHELL_PROMPT_GLYPHS=$(printf '%s\n' '>' '$' '%' '#')
 # after its `❯` glyph (verified live, Command Code 1.74.1); its truecolor is too
 # bright for the default ghost ceiling, so fm_composer_classify_screen reads its
 # screen with a raised one. kiro's bare `›` composer needs no entry here: see
-# FM_COMPOSER_HINTED_IDLE_RE_DEFAULT below. Claude's attached-client view
-# renders `Ask Claude…` idle and `Type to queue a prompt…` while a turn runs,
-# each after its bare `❯` glyph and ending in U+2026 (recorded from a plain
-# capture only; see FM_COMPOSER_CLAUDE_STATUS_RE_DEFAULT below). FM_COMPOSER_IDLE_RE overrides for an unverified harness;
+# FM_COMPOSER_HINTED_IDLE_RE_DEFAULT below, and Claude's status-row view
+# needs none either: see FM_COMPOSER_CLAUDE_PLACEHOLDER_RE_DEFAULT below. FM_COMPOSER_IDLE_RE overrides for an unverified harness;
 # matching is case-insensitive.
-FM_COMPOSER_IDLE_RE_DEFAULT='^Type a message\.\.\.$|^Ask anything(\.\.\.|…)|^Plan, search, build anything$|^Add a follow-up$|^Ask Devin to build features, fix bugs, or work on your code$|^Ask your question\.\.\.$|^Type your message\.\.\.$|^Type to queue message\.\.\.$|^Ask Claude…$|^Type to queue a prompt…$'
+FM_COMPOSER_IDLE_RE_DEFAULT='^Type a message\.\.\.$|^Ask anything(\.\.\.|…)|^Plan, search, build anything$|^Add a follow-up$|^Ask Devin to build features, fix bugs, or work on your code$|^Ask your question\.\.\.$|^Type your message\.\.\.$|^Type to queue message\.\.\.$'
 
 # KIRO ONLY (fm_composer_kiro_scope): idle placeholders that carry a submit hint
 # typed input never renders, so the whole anchored row proves an empty composer
@@ -683,19 +681,30 @@ FM_COMPOSER_MODE_HINT_RE_DEFAULT='^[[:space:]]*(⏵|⏸)'
 # a middle dot. It is consulted only as the boundary BELOW a bare composer,
 # never on the composer row itself.
 FM_COMPOSER_OMP_STATUS_RE_DEFAULT='^[[:space:]]*(π|󰵗)[[:space:]]+·[[:space:]]|^[[:space:]]*'"$FM_OMP_SPINNER_FRAMES_RE"'[[:space:]]+[0-9]+[smh]([[:space:]]|$)|[[:space:]]·[[:space:]].*[0-9]+(\.[0-9]+)?%/[0-9]+K'
-# Claude's attached-client view draws a one-row status line directly BELOW its
+# Claude's status-row view draws a one-row status line directly BELOW its
 # bare `❯` composer, with no rule between them (recorded through Herdr on
-# 2026-11-30 from a plain capture; Claude version not recorded):
+# 2026-11-30 from plain captures; Claude version not recorded):
 # `Claude  ready  Opus 5.5 (recommended) · Auto · Bypass Permissions
-# · 1 client attached    Enter send · …` idle, and `Claude  ⠧ working 21s
+# · 1 client attached    Enter send · Esc cancel · Ctrl+O settings · Ctrl+D quit`
+# and `Claude  ready  Sonnet 5.5 · Auto · Bypass Permissions · 135.3k/200k
+# context (67%)    Enter send · Ctrl+D quit` idle, and `Claude  ⠧ working 21s
 # Sonnet 5.5 · … · 1 client attached    Enter send · Ctrl+D quit` busy. Without
 # this rule the bare wrap region swallows that row and an idle pane reads
-# `pending`. The row is
-# furniture only when it opens with `Claude`, then `ready` or a spinner frame
-# with `working` and an elapsed cell, AND carries the `· <n> client(s)
-# attached` cell, so a wrapped typed row opening with the word Claude stays
-# composer input. It is consulted exactly where omp's status row is.
-FM_COMPOSER_CLAUDE_STATUS_RE_DEFAULT='^[[:space:]]*Claude[[:space:]]+(ready|'"$FM_OMP_SPINNER_FRAMES_RE"'[[:space:]]+working[[:space:]]+[0-9]+[smh])[[:space:]].*·[[:space:]]+[0-9]+[[:space:]]+clients?[[:space:]]+attached([[:space:]]|$)'
+# `pending`. The row is furniture only when it opens with `Claude`, then
+# `ready` or a spinner frame with `working` and an elapsed cell, then a
+# middle-dot separated cell, AND carries the `<n> client(s) attached` cell or
+# the `Enter send` key hint, so a wrapped typed row opening with the word
+# Claude stays composer input. It is consulted exactly where omp's status row is.
+FM_COMPOSER_CLAUDE_STATUS_RE_DEFAULT='^[[:space:]]*Claude[[:space:]]+(ready|'"$FM_OMP_SPINNER_FRAMES_RE"'[[:space:]]+working[[:space:]]+[0-9]+[smh])[[:space:]].*[[:space:]]·[[:space:]].*([0-9]+[[:space:]]+clients?[[:space:]]+attached|Enter send)([[:space:]]|$)'
+# The same view fills its empty composer with `Ask Claude…` when idle and
+# `Type to queue a prompt…` while a turn runs, each after the `❯` glyph and
+# ending in U+2026. Their styling is unrecorded, so the proof is structural
+# rather than ghost stripping: the glyph row's PLAIN text is exactly `❯` plus
+# one of these anchored strings AND the row directly below it is the Claude
+# status row above. Then the row is an empty composer whatever its colour.
+# Anything typed after the placeholder breaks the anchor and keeps the
+# ordinary verdict (pending, or unknown on an unstyled capture).
+FM_COMPOSER_CLAUDE_PLACEHOLDER_RE_DEFAULT='^(Ask Claude…|Type to queue a prompt…)$'
 # Pi's footer stats row opens at column 0 with the session cost when every
 # token counter is zero (`$0.000 (sub) 5.4%/272k (auto)` on pi 0.85.1).
 # That leading `$` is a cost cell, not a dead-shell prompt, only when a digit
@@ -1512,6 +1521,10 @@ _fm_composer_classify_rows() {  # <screen> <styled> <ambiguous> <first-row> <las
 # `Use /skills ...`), so it must read `unknown` rather than a false `pending`.
 _fm_composer_classify_bare_row() {  # <screen> <styled> <row>
   local screen=$1 styled=$2 row=$3 raw content plain state
+  if _fm_composer_is_claude_placeholder_row "$screen" "$row"; then
+    printf 'empty'
+    return 0
+  fi
   raw=$(_fm_composer_screen_row "$row" "$screen")
   content=$(_fm_composer_row_content "$raw" "$styled")
   plain=$(_fm_composer_row_content "$raw" 0)
@@ -1539,6 +1552,23 @@ _fm_composer_row_is_omp_status() {  # <trimmed-row>
 _fm_composer_row_is_status_furniture() {  # <trimmed-row>
   _fm_composer_row_is_omp_status "$1" && return 0
   fm_composer_idle_matches "$1" "${FM_COMPOSER_CLAUDE_STATUS_RE:-$FM_COMPOSER_CLAUDE_STATUS_RE_DEFAULT}" sensitive
+}
+
+# _fm_composer_is_claude_placeholder_row: 0 when <row> of <screen> is Claude's
+# empty status-row-view composer (FM_COMPOSER_CLAUDE_PLACEHOLDER_RE_DEFAULT):
+# plain text exactly `❯` plus an anchored placeholder, with Claude's status
+# row directly below.
+_fm_composer_is_claude_placeholder_row() {  # <screen> <row>
+  local screen=$1 row=$2 body below
+  body=$(_fm_composer_row_content "$(_fm_composer_screen_row "$row" "$screen")" 0)
+  fm_composer_normalize_trim_var body
+  case "$body" in '❯'*) ;; *) return 1 ;; esac
+  body=${body#'❯'}
+  fm_composer_normalize_trim_var body
+  fm_composer_idle_matches "$body" "$FM_COMPOSER_CLAUDE_PLACEHOLDER_RE_DEFAULT" sensitive || return 1
+  below=$(_fm_composer_row_content "$(_fm_composer_screen_row "$((row + 1))" "$screen")" 0)
+  fm_composer_normalize_trim_var below
+  fm_composer_idle_matches "$below" "${FM_COMPOSER_CLAUDE_STATUS_RE:-$FM_COMPOSER_CLAUDE_STATUS_RE_DEFAULT}" sensitive
 }
 
 # _fm_composer_row_is_pi_status: 0 when the trimmed row is Pi's dollar-first
